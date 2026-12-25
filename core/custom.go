@@ -220,6 +220,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				custom_outbound, err := outbound.Build()
 				if err != nil {
+					log.WithError(err).WithField("outbound", outbound.Tag).Error("Failed to build outbound")
 					continue
 				}
 				coreOutboundConfig = append(coreOutboundConfig, custom_outbound)
@@ -247,6 +248,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				custom_outbound, err := outbound.Build()
 				if err != nil {
+					log.WithError(err).WithField("outbound", outbound.Tag).Error("Failed to build outbound")
 					continue
 				}
 				coreOutboundConfig = append(coreOutboundConfig, custom_outbound)
@@ -274,6 +276,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				custom_outbound, err := outbound.Build()
 				if err != nil {
+					log.WithError(err).WithField("outbound", outbound.Tag).Error("Failed to build outbound")
 					continue
 				}
 				coreOutboundConfig = append(coreOutboundConfig, custom_outbound)

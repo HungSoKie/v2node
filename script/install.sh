@@ -296,7 +296,7 @@ prepare_v2node_release() {
         fi
         echo -e "${green}检测到最新版本：${last_version}，开始安装...${plain}"
     else
-        last_version=$version_param
+        last_version="v${version_param#v}"
     fi
 
     url="https://github.com/HungSoKie/v2node/releases/download/${last_version}/v2node-linux-${arch}.zip"
