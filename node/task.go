@@ -20,7 +20,10 @@ func (c *Controller) startTasks(node *panel.NodeInfo) {
 	_ = c.syncPeriodic.Start(false)
 	if node.Security == panel.Tls {
 		switch c.info.Common.CertInfo.CertMode {
-		case "none", "", "file", "self", "remote":
+		case "none", "", "self", "remote":
+		case "file":
+			log.WithField("tag", c.tag).Info("Start panel cert sync")
+			c.startCertSync(certSyncInterval)
 		default:
 			c.renewCertPeriodic = &task.Task{
 				Name:     "renewCertTask",
@@ -65,7 +68,10 @@ func (c *Controller) handlePanelData(syncResult *panel.SyncResult) {
 
 	// update alive list
 	if syncResult.AliveChanged {
-		c.limiter.AliveList = syncResult.Alive
+		c.limiter.UpdateAlive(syncResult.Alive, syncResult.AliveIPs)
+	} else {
+		// The panel omits the list when it did not change.
+		c.limiter.RefreshAlive()
 	}
 	// node no changed, check users
 	if !syncResult.UsersChanged {

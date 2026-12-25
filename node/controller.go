@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	log "github.com/sirupsen/logrus"
@@ -19,12 +18,12 @@ type Controller struct {
 	tag               string
 	limiter           *limiter.Limiter
 	userList          []panel.UserInfo
-	aliveMap          map[int]int
 	conf              *conf.NodeConfig
 	info              *panel.NodeInfo
 	initialSync       *panel.SyncResult
 	syncPeriodic      *task.Task
 	renewCertPeriodic *task.Task
+	stopCertSync      func()
 }
 
 // NewController return a Node controller with default parameters.
@@ -61,20 +60,13 @@ func (c *Controller) Start(x *core.V2Core) error {
 	if !syncResult.UsersChanged {
 		return fmt.Errorf("bootstrap user list error: missing user segment")
 	}
+	// The list is empty while the node is disabled, out of traffic or not sold
+	// yet. Failing here would stop the other nodes of the process as well.
 	c.userList = syncResult.Users
-	if len(c.userList) == 0 {
-		return errors.New("add users error: not have any user")
-	}
-	if syncResult.AliveChanged {
-		c.aliveMap = syncResult.Alive
-	}
-	if c.aliveMap == nil {
-		c.aliveMap = make(map[int]int)
-	}
 	c.tag = node.Tag
 
 	// add limiter
-	l := limiter.AddLimiter(c.info.Type, c.tag, c.userList, c.aliveMap)
+	l := limiter.AddLimiter(c.info.Type, c.tag, c.userList, syncResult.Alive, syncResult.AliveIPs)
 	c.limiter = l
 	if node.Security == panel.Tls {
 		err = c.requestCert()
@@ -109,6 +101,9 @@ func (c *Controller) Close() error {
 	}
 	if c.renewCertPeriodic != nil {
 		c.renewCertPeriodic.Close()
+	}
+	if c.stopCertSync != nil {
+		c.stopCertSync()
 	}
 	err := c.server.DelNode(c.tag)
 	if err != nil {

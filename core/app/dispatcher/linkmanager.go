@@ -1,6 +1,7 @@
 package dispatcher
 
 import (
+	"context"
 	"sync"
 
 	"github.com/xtls/xray-core/common"
@@ -29,6 +30,11 @@ type LinkManager struct {
 	links  map[*ManagedWriter]buf.Reader
 	mu     sync.RWMutex
 	closed bool
+
+	// ctx ends when the user is removed. The readers and writers of a TUIC
+	// stream cannot be closed or interrupted, so CloseAll alone does not stop it.
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // TUIC and AnyTLS do not attach an account cancellation context to streams.
@@ -46,6 +52,7 @@ func (d *DefaultDispatcher) RegisterUser(user *protocol.MemoryUser) {
 		return
 	}
 	manager := &LinkManager{user: user}
+	manager.ctx, manager.cancel = context.WithCancel(context.Background())
 	if old, ok := d.linkManagers.Swap(user.Email, manager); ok {
 		old.(*LinkManager).CloseAll()
 	}
@@ -98,6 +105,7 @@ func (m *LinkManager) CloseAll() {
 	links := m.links
 	m.links = nil
 	m.mu.Unlock()
+	m.cancel()
 
 	for w, r := range links {
 		common.Close(w.writer)

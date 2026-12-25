@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -89,22 +91,61 @@ func scopeRuleToInbound(raw json.RawMessage, tag string) json.RawMessage {
 	return scoped
 }
 
+// dropRepeatedRuleTag removes ruleTag from a rule if an earlier rule already
+// uses it. The tag only names the rule, so routing does not change.
+func dropRepeatedRuleTag(raw json.RawMessage, seen map[string]bool) json.RawMessage {
+	var fields map[string]json.RawMessage
+	var tag string
+	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["ruleTag"], &tag) != nil || tag == "" {
+		return raw
+	}
+	if !seen[tag] {
+		seen[tag] = true
+		return raw
+	}
+	delete(fields, "ruleTag")
+	stripped, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return stripped
+}
+
+// parseNameServer reads the address of a "dns" route. Older panels send
+// IP:port, which xray-core takes for a domain and then refuses to start.
+func parseNameServer(value string) (xnet.Address, uint16) {
+	if host, portText, err := net.SplitHostPort(value); err == nil && net.ParseIP(host) != nil {
+		if port, err := strconv.ParseUint(portText, 10, 16); err == nil {
+			return xnet.ParseAddress(host), uint16(port)
+		}
+	}
+	return xnet.ParseAddress(value), 0
+}
+
+// dropInvalidRegexps leaves out the regexp rules that do not compile. A single
+// one would keep xray-core from starting, and with it every node of the process.
+func dropInvalidRegexps(tag string, domains []string) []string {
+	valid := make([]string, 0, len(domains))
+	for _, domain := range domains {
+		if pattern, ok := strings.CutPrefix(domain, "regexp:"); ok {
+			if _, err := regexp.Compile(pattern); err != nil {
+				log.WithFields(log.Fields{"tag": tag, "err": err}).Warn("invalid regexp domain rule, skipped")
+				continue
+			}
+		}
+		valid = append(valid, domain)
+	}
+	return valid
+}
+
 func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHandlerConfig, *router.Config, error) {
 	//dns
 	queryStrategy := "UseIPv4v6"
 	if !hasPublicIPv6() {
 		queryStrategy = "UseIPv4"
 	}
-	coreDnsConfig := &coreConf.DNSConfig{
-		Servers: []*coreConf.NameServerConfig{
-			{
-				Address: &coreConf.Address{
-					Address: xnet.ParseAddress("localhost"),
-				},
-			},
-		},
-		QueryStrategy: queryStrategy,
-	}
+	coreDnsConfig := &coreConf.DNSConfig{QueryStrategy: queryStrategy}
+	seenNameServers := make(map[string]bool)
 	//outbound
 	defaultoutbound, _ := buildDefaultOutbound()
 	coreOutboundConfig := append([]*core.OutboundHandlerConfig{}, defaultoutbound)
@@ -130,6 +171,10 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 	// nodes on the same panel can be told apart from genuine tag conflicts.
 	seenOutboundCase := make(map[string]string)
 
+	// xray-core refuses to start when two rules share a ruleTag, which happens
+	// as soon as several nodes receive the same route_case.
+	seenRuleTags := make(map[string]bool)
+
 	for _, info := range infos {
 		if len(info.Common.Routes) == 0 &&
 			len(bytes.TrimSpace(info.Common.RouteCase)) == 0 &&
@@ -142,20 +187,33 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				if route.ActionValue == nil {
 					continue
 				}
+				address, port := parseNameServer(*route.ActionValue)
 				server := &coreConf.NameServerConfig{
-					Address: &coreConf.Address{
-						Address: xnet.ParseAddress(*route.ActionValue),
-					},
+					Address: &coreConf.Address{Address: address},
+					Port:    port,
 				}
 				if len(route.Match) != 0 {
-					server.Domains = route.Match
+					server.Domains = dropInvalidRegexps(info.Tag, route.Match)
+					if len(server.Domains) == 0 {
+						continue
+					}
 					server.SkipFallback = true
+				} else if seenNameServers[*route.ActionValue] {
+					// All nodes share one DNS config and usually the same plan.
+					continue
+				} else {
+					seenNameServers[*route.ActionValue] = true
 				}
 				coreDnsConfig.Servers = append(coreDnsConfig.Servers, server)
 			case "block":
+				domains := dropInvalidRegexps(info.Tag, route.Match)
+				if len(domains) == 0 {
+					// Without domains the rule would match all traffic.
+					continue
+				}
 				rule := map[string]interface{}{
 					"inboundTag":  info.Tag,
-					"domain":      route.Match,
+					"domain":      domains,
 					"outboundTag": "block",
 				}
 				rawRule, err := json.Marshal(rule)
@@ -311,6 +369,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 					}
 					continue
 				}
+				flattenLegacySettings(outbound)
 				customOutbound, err := outbound.Build()
 				if err != nil {
 					log.WithFields(log.Fields{"tag": info.Tag, "outboundTag": outbound.Tag, "err": err}).Warn("failed to build outbound_case entry, skipped")
@@ -351,6 +410,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 					coreRouterConfig.Balancers = append(coreRouterConfig.Balancers, balancer)
 				}
 				for _, rule := range rawRouterConfig.RuleList {
+					rule = dropRepeatedRuleTag(rule, seenRuleTags)
 					coreRouterConfig.RuleList = append(coreRouterConfig.RuleList, scopeRuleToInbound(rule, info.Tag))
 				}
 			}
@@ -384,6 +444,10 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 		}
 	}
 
+	// Last, so that it only answers when the DNS servers of the panel do not.
+	coreDnsConfig.Servers = append(coreDnsConfig.Servers, &coreConf.NameServerConfig{
+		Address: &coreConf.Address{Address: xnet.ParseAddress("localhost")},
+	})
 	DnsConfig, err := coreDnsConfig.Build()
 	if err != nil {
 		return nil, nil, nil, err

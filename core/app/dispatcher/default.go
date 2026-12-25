@@ -15,6 +15,7 @@ import (
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	commonctx "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
@@ -372,6 +373,12 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 			common.Close(outbound.Writer)
 			common.Interrupt(outbound.Reader)
 			return errors.New("user removed")
+		}
+		if managed, ok := writer.(*ManagedWriter); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = commonctx.ContextWithParents(ctx, managed.manager.ctx)
+			defer cancel()
+			defer managed.manager.RemoveWriter(managed)
 		}
 		outbound.Writer = writer
 		if w != nil {

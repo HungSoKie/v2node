@@ -52,10 +52,14 @@ func (vc *V2Core) DelUsers(users []panel.UserInfo, tag string, _ *panel.NodeInfo
 	for i := range users {
 		user = format.UserTag(tag, users[i].Uuid)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		memoryUser := userManager.GetUser(ctx, user)
 		err = userManager.RemoveUser(ctx, user)
 		cancel()
 		if err != nil {
 			return err
+		}
+		if keepsRemovedUser(memoryUser) {
+			vc.users.removed[user] = memoryUser
 		}
 		delete(vc.users.uidMap, user)
 		if v, ok := vc.dispatcher.Counter.Load(tag); ok {
@@ -156,6 +160,10 @@ func (v *V2Core) AddUsers(p *AddUsersParams) (added int, err error) {
 		if err != nil {
 			return 0, err
 		}
+		if old, ok := v.users.removed[mUser.Email]; ok {
+			delete(v.users.removed, mUser.Email)
+			mUser = reviveUser(old, mUser)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		err = man.AddUser(ctx, mUser)
 		cancel()
@@ -165,6 +173,35 @@ func (v *V2Core) AddUsers(p *AddUsersParams) (added int, err error) {
 		v.dispatcher.RegisterUser(mUser)
 	}
 	return len(users), nil
+}
+
+// keepsRemovedUser reports whether something can still refer to the user object
+// after the user was removed: the user cache of Shadowsocks, and the
+// authenticated QUIC connections of Hysteria2 and TUIC.
+func keepsRemovedUser(user *protocol.MemoryUser) bool {
+	if user == nil {
+		return false
+	}
+	switch user.Account.(type) {
+	case *shadowsocks.MemoryAccount, *hyaccount.MemoryAccount, *tuic.MemoryAccount:
+		return true
+	default:
+		return false
+	}
+}
+
+// reviveUser returns the user object to add for a user that was removed
+// earlier. The old object has to be used again: xray-core keeps matching it for
+// clients that never disconnected, and it stays canceled if a new one is added.
+func reviveUser(old, new *protocol.MemoryUser) *protocol.MemoryUser {
+	if !old.Account.Equals(new.Account) {
+		return new
+	}
+	// The other validators set a new context when the user is added.
+	if account, ok := old.Account.(*shadowsocks.MemoryAccount); ok {
+		account.Ctx, account.Cancel = context.WithCancel(context.Background())
+	}
+	return old
 }
 
 func buildVmessUsers(tag string, userInfo []panel.UserInfo) (users []*protocol.User) {

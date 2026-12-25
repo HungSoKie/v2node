@@ -3,6 +3,7 @@ package panel
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 type Client struct {
 	client     *resty.Client
 	syncClient *resty.Client
+	certClient *http.Client
 	APIHost    string
 	Token      string
 	NodeId     int
@@ -58,6 +60,7 @@ func New(c *conf.NodeConfig) (*Client, error) {
 	return &Client{
 		client:     client,
 		syncClient: syncClient,
+		certClient: &http.Client{Timeout: client.GetClient().Timeout},
 		Token:      c.Key,
 		APIHost:    c.APIHost,
 		NodeId:     c.NodeID,

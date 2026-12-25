@@ -137,6 +137,10 @@ func buildInbound(nodeInfo *panel.NodeInfo, tag string) (*core.InboundHandlerCon
 			if in.StreamSetting == nil {
 				in.StreamSetting = &coreConf.StreamConfig{}
 			}
+			switch nodeInfo.Common.Network {
+			case "splithttp", "xhttp":
+				alwaysReloadCert(nodeInfo.Common.CertInfo.CertFile, nodeInfo.Common.CertInfo.KeyFile)
+			}
 			in.StreamSetting.Security = "tls"
 			in.StreamSetting.TLSSettings = &coreConf.TLSConfig{
 				Certs: []*coreConf.TLSCertConfig{

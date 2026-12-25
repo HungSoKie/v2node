@@ -13,6 +13,7 @@ type SyncResult struct {
 	Users        []UserInfo
 	UsersChanged bool
 	Alive        map[int]int
+	AliveIPs     map[int][]string // nil if the panel only sends counts
 	AliveChanged bool
 }
 
@@ -103,11 +104,12 @@ func (c *Client) postUnified(ctx context.Context, body *unifiedRequest, allowRet
 	}
 
 	if segmentHasData(response.AliveList) {
-		alive, err := parseAliveList(response.AliveList)
+		alive, ips, err := parseAliveList(response.AliveList)
 		if err != nil {
 			return nil, &UnifiedResponseError{Err: fmt.Errorf("decode unified alivelist segment error: %w", err)}
 		}
 		result.Alive = alive
+		result.AliveIPs = ips
 		result.AliveChanged = true
 	}
 
@@ -132,29 +134,36 @@ func (c *Client) copyEtags() map[string]string {
 	return etags
 }
 
-func parseAliveList(raw json.RawMessage) (map[int]int, error) {
+// parseAliveList returns the online IP counts and, if the panel sends them, the
+// online IPs. A nil ips map means the field is missing; an empty one means that
+// nobody is online.
+func parseAliveList(raw json.RawMessage) (alive map[int]int, ips map[int][]string, err error) {
+	alive = make(map[int]int)
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &object); err == nil {
+		if list, ok := object["ips"]; ok {
+			ips = make(map[int][]string)
+			if err := json.Unmarshal(list, &ips); err != nil {
+				return nil, nil, err
+			}
+			if ips == nil { // JSON null
+				ips = make(map[int][]string)
+			}
+		}
 		if wrapped, ok := object["alive"]; ok {
-			alive := make(map[int]int)
-			if !segmentHasData(wrapped) {
-				return alive, nil
-			}
-			if err := json.Unmarshal(wrapped, &alive); err != nil {
-				return nil, err
-			}
-			return alive, nil
+			raw = wrapped
+		} else if ips != nil {
+			return alive, ips, nil
 		}
 	}
 
-	alive := make(map[int]int)
 	if !segmentHasData(raw) {
-		return alive, nil
+		return alive, ips, nil
 	}
 	if err := json.Unmarshal(raw, &alive); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return alive, nil
+	return alive, ips, nil
 }
 
 func segmentHasData(raw json.RawMessage) bool {

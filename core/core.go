@@ -10,6 +10,7 @@ import (
 	_ "github.com/wyx2685/v2node/core/distro/all"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/app/stats"
+	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/inbound"
@@ -38,6 +39,7 @@ type V2Core struct {
 
 type UserMap struct {
 	uidMap  map[string]int
+	removed map[string]*protocol.MemoryUser
 	mapLock sync.RWMutex
 }
 
@@ -45,7 +47,8 @@ func New(config *conf.Conf) *V2Core {
 	core := &V2Core{
 		Config: config,
 		users: &UserMap{
-			uidMap: make(map[string]int),
+			uidMap:  make(map[string]int),
+			removed: make(map[string]*protocol.MemoryUser),
 		},
 	}
 	return core
@@ -67,10 +70,9 @@ func (v *V2Core) Start(infos []*panel.NodeInfo) error {
 func (v *V2Core) Close() error {
 	v.access.Lock()
 	defer v.access.Unlock()
+	// The managers stay set: a sync that is still running when a reload closes
+	// the core then gets an error instead of a nil pointer.
 	v.Config = nil
-	v.ihm = nil
-	v.ohm = nil
-	v.dispatcher = nil
 	err := v.Server.Close()
 	if err != nil {
 		return err

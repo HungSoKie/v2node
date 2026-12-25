@@ -39,6 +39,8 @@ func New(nodes []conf.NodeConfig) (*Node, error) {
 }
 
 func (n *Node) Start(nodes []conf.NodeConfig, core *core.V2Core) error {
+	// The core reads certificate files while inbounds are added below.
+	syncCertsBeforeStart(n.controllers)
 	for i, node := range nodes {
 		err := n.controllers[i].Start(core)
 		if err != nil {
