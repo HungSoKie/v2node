@@ -389,10 +389,24 @@ command_args="server"
 command_user="root"
 
 pidfile="/run/v2node.pid"
-command_background="yes"
+
+# 进程退出后隔 10 秒重新启动，不限次数。开机时网络还没就绪，取节点信息失败会直接退出
+supervisor="supervise-daemon"
+respawn_delay=10
+respawn_max=0
 
 depend() {
         need net
+}
+
+# 等待重新启动期间默认仍报 started，程序不在运行时要报 crashed
+status() {
+        local child_pid="\$(service_get_value child_pid)"
+        if service_started && [ -n "\$child_pid" ] && [ ! -d "/proc/\$child_pid" ]; then
+                eerror "status: crashed"
+                return 32
+        fi
+        default_status
 }
 EOF
         chmod +x /etc/init.d/v2node
